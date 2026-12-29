@@ -1,11 +1,10 @@
 import streamlit as st
-import re
 import pandas as pd
 import numpy as np
 from collections import Counter
 from pathlib import Path
 from io import BytesIO
-from pypdf import PdfReader
+import re
 
 st.set_page_config(page_title='RMK AI V9', page_icon='🎯', layout='wide')
 ALL_NUMBERS = [f'{i:04d}' for i in range(10000)]
@@ -17,25 +16,39 @@ st.warning('குறிப்பு: லாட்டரி முடிவு�
 
 @st.cache_data(show_spinner=False)
 def load_csv(raw_bytes):
-    df = pd.read_csv(BytesIO(raw_bytes), dtype=str, encoding='utf-8-sig')
-    aliases = {str(c).strip().lower().replace(' ', '_'): c for c in df.columns}
+    """Load a CSV safely; reject malformed rows from analysis but report them."""
+    import csv
+    from io import StringIO
+    text = raw_bytes.decode('utf-8-sig', errors='replace')
+    reader = csv.reader(StringIO(text))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ValueError('CSV காலியாக உள்ளது.')
+    aliases = {str(c).strip().lower().replace(' ', '_'): i for i, c in enumerate(header)}
     choices = {
         'draw_date': ['draw_date', 'date'], 'lottery_name': ['lottery_name', 'lottery'],
         'draw_number': ['draw_number', 'draw_no'], 'prize_tier': ['prize_tier', 'prize', 'prize_category'],
         'number': ['number', 'winning_number', 'drawn_number']}
-    rename = {}
+    idx = {}
     for target, names in choices.items():
-        col = next((aliases[n] for n in names if n in aliases), None)
-        if col is None: raise ValueError(f'காணாமல் உள்ள column: {target}')
-        rename[col] = target
-    df = df.rename(columns=rename)[REQUIRED].copy()
-    df['draw_date'] = pd.to_datetime(df['draw_date'], errors='coerce', dayfirst=True)
-    for c in ['lottery_name','draw_number','prize_tier']:
-        df[c] = df[c].fillna('').astype(str).str.strip()
-    raw = df['number'].fillna('').astype(str).str.strip().str.replace(r'\.0$', '', regex=True).str.replace(r'\s+', '', regex=True)
-    df['number'] = raw.str.zfill(4)
-    bad = df.draw_date.isna() | ~df.number.str.fullmatch(r'\d{4}') | df[['lottery_name','draw_number','prize_tier']].eq('').any(axis=1)
-    if bad.any(): raise ValueError(f'{int(bad.sum())} தவறான rows உள்ளன. தேதி / பெயர் / 4 இலக்க எண்ணைச் சரிபார்க்கவும்.')
+        found = next((aliases[n] for n in names if n in aliases), None)
+        if found is None: raise ValueError(f'காணாமல் உள்ள column: {target}')
+        idx[target] = found
+    rows, bad_lines = [], []
+    for line_no, row in enumerate(reader, start=2):
+        try:
+            vals = {k: row[i].strip() for k, i in idx.items()}
+            dt = pd.to_datetime(vals['draw_date'], errors='coerce', dayfirst=True)
+            number = re.sub(r'\s+', '', re.sub(r'\.0$', '', vals['number'])).zfill(4)
+            if pd.isna(dt) or not vals['lottery_name'] or not vals['draw_number'] or not vals['prize_tier'] or not re.fullmatch(r'\d{4}', number):
+                raise ValueError('invalid fields')
+            rows.append({'draw_date':dt, 'lottery_name':vals['lottery_name'], 'draw_number':vals['draw_number'], 'prize_tier':vals['prize_tier'], 'number':number})
+        except Exception:
+            bad_lines.append(line_no)
+    df = pd.DataFrame(rows, columns=REQUIRED)
+    df.attrs['bad_lines'] = bad_lines
+    if df.empty: raise ValueError(f'சரியான பதிவுகள் இல்லை. தவறான வரிகள்: {len(bad_lines)}')
     return df.drop_duplicates().sort_values(['lottery_name','draw_date','draw_number','prize_tier','number']).reset_index(drop=True)
 
 
@@ -109,68 +122,21 @@ def backtest(groups, tests=3, window=10, top_k=100):
             rows.append({'Lottery':lot,'Draw':lg[i]['draw_number'],'Date':lg[i]['draw_date'].strftime('%d-%m-%Y'),'History draws':len(hist),'Top-K':top_k,'Actual unique numbers':len(actual),'Exact hits':len(selected&actual),'Hit numbers':', '.join(sorted(selected&actual)),'Random expected hits':exp})
     return pd.DataFrame(rows)
 
-
-def parse_kerala_pdf(pdf_bytes, lottery_name, draw_number, draw_date):
-    """Extract 4-digit ending numbers from Kerala lottery result PDF prize sections."""
-    reader = PdfReader(BytesIO(pdf_bytes))
-    full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
-    if not full_text.strip():
-        raise ValueError("PDF-இல் வாசிக்கக்கூடிய text இல்லை. Scan/image PDF என்றால் OCR தேவை.")
-    # Capture prize section ranges; official PDFs label these as 4th/5th... Prize.
-    matches = list(re.finditer(
-        r"(?im)^\s*(4th|5th|6th|7th|8th|9th)\s+PRIZE\b",
-        full_text
-    ))
-    rows = []
-    for i, match in enumerate(matches):
-        tier = match.group(1).lower()
-        end = matches[i+1].start() if i+1 < len(matches) else len(full_text)
-        section = full_text[match.end():end]
-        # Keep only number blocks in the "tickets ending" portion where possible.
-        anchor = re.search(r"FOR THE TICKETS ENDING WITH FOLLOWING NUMBERS", section, re.I)
-        if anchor:
-            section = section[anchor.end():]
-        # Stop at next major heading/page boilerplate if a tier's block runs long.
-        section = re.split(r"(?im)^\s*(?:CONSOLATION|1st PRIZE|2nd PRIZE|3rd PRIZE|AGENT|DIRECTOR)", section)[0]
-        nums = re.findall(r"(?<!\d)\d{4}(?!\d)", section)
-        # Kerala result PDFs print the prize amount near the number list.
-        # These amounts are not ticket-ending numbers.
-        prize_amount_tokens = {"5000", "2000", "1000"}
-        nums = [n for n in nums if n not in prize_amount_tokens]
-        # Exclude duplicates; retain leading zeroes.
-        for n in dict.fromkeys(nums):
-            rows.append({
-                "draw_date": pd.to_datetime(draw_date, dayfirst=True, errors="raise").strftime("%Y-%m-%d"),
-                "lottery_name": str(lottery_name).strip(),
-                "draw_number": str(draw_number).strip(),
-                "prize_tier": f"{tier.title()} Prize",
-                "number": n
-            })
-    if not rows:
-        raise ValueError("4th–9th பரிசுப் பிரிவுகளில் 4 இலக்க எண்கள் கண்டறியப்படவில்லை. PDF வடிவம் வேறுபட்டிருக்கலாம்.")
-    result = pd.DataFrame(rows, columns=REQUIRED).drop_duplicates()
-    if result["number"].str.fullmatch(r"\d{4}").all() is False:
-        raise ValueError("எண் சரிபார்ப்பு தோல்வியடைந்தது.")
-    return result
-
 # Load data
 st.sidebar.header('தரவு')
 up=st.sidebar.file_uploader('முடிவுகள் CSV பதிவேற்று',type=['csv'])
 default=Path(__file__).with_name('rmk_ai_data_template.csv')
 try:
-    if up is not None:
-        data=load_csv(up.getvalue())
-        st.session_state["rmk_v9_data"] = data
-    elif "rmk_v9_data" in st.session_state:
-        data=st.session_state["rmk_v9_data"].copy()
-    elif default.exists():
-        data=load_csv(default.read_bytes())
-    else:
-        data=pd.DataFrame(columns=REQUIRED)
+    if up is not None: data=load_csv(up.getvalue())
+    elif default.exists(): data=load_csv(default.read_bytes())
+    else: data=pd.DataFrame(columns=REQUIRED)
 except Exception as e:
     st.error(f'CSV பிழை: {e}'); st.stop()
 if data.empty:
     st.info('CSV பதிவேற்றவும். Columns: draw_date, lottery_name, draw_number, prize_tier, number'); st.stop()
+bad_lines = getattr(data, 'attrs', {}).get('bad_lines', [])
+if bad_lines:
+    st.warning(f'CSV-ல் {len(bad_lines)} தவறான வரிகள் புறக்கணிக்கப்பட்டன. முதல் 20 வரி எண்கள்: {bad_lines[:20]}')
 
 st.sidebar.subheader('வடிகட்டிகள்')
 lots=['அனைத்தும்']+sorted(data.lottery_name.unique().tolist())
@@ -287,61 +253,90 @@ with tabs[6]:
     st.write('4-digit validation: PASS' if data.number.str.fullmatch(r'\d{4}').all() else '4-digit validation: FAIL')
     st.write(f'Exact duplicate rows removed: {int(data.duplicated().sum())}')
 
-st.sidebar.markdown('---')
-st.sidebar.caption('RMK AI V7.1 | Historical research only — no lottery prediction guarantee')
-
 
 with tabs[7]:
-    st.subheader("📄 PDF Smart Import — Kerala Official Result")
-    st.info("LOTIS தளத்தில் கணிதச் சரிபார்ப்பை நீங்களே முடித்து PDF பதிவிறக்கவும். அந்த PDF-ஐ இங்கே பதிவேற்றினால் RMK AI எண்களைப் பிரித்தெடுத்து முன்னோட்டம் காட்டும்.")
-    pdf_file = st.file_uploader("Kerala Lottery Result PDF", type=["pdf"], key="v9_pdf")
-    c1, c2, c3 = st.columns(3)
-    pdf_lottery = c1.text_input("Lottery name", placeholder="Sthree Sakthi")
-    pdf_draw = c2.text_input("Draw number", placeholder="SS-552")
-    pdf_date = c3.text_input("Draw date", placeholder="29/12/2026")
-    if pdf_file is not None and st.button("PDF எண்களைப் பிரித்தெடு", key="v9_parse_pdf"):
-        try:
-            extracted = parse_kerala_pdf(pdf_file.getvalue(), pdf_lottery, pdf_draw, pdf_date)
-            st.session_state["v9_pdf_preview"] = extracted
-            st.success(f"{len(extracted)} பதிவுகள் கண்டறியப்பட்டன. கீழே சரிபார்க்கவும்.")
-        except Exception as e:
-            st.error(f"PDF வாசிப்பு பிழை: {e}")
-    if "v9_pdf_preview" in st.session_state:
-        preview = st.session_state["v9_pdf_preview"]
-        st.dataframe(preview, use_container_width=True, hide_index=True)
-        if st.button("சரிபார்த்த எண்களை தரவுடன் இணை", type="primary", key="v9_commit_pdf"):
-            current = st.session_state.get("rmk_v9_data", data).copy()
-            merged = pd.concat([current[REQUIRED], preview[REQUIRED]], ignore_index=True).drop_duplicates(subset=REQUIRED)
-            added = len(merged) - len(current[REQUIRED].drop_duplicates(subset=REQUIRED))
-            st.session_state["rmk_v9_data"] = merged
-            st.session_state["v9_pdf_preview"] = preview
-            st.success(f"{added} புதிய பதிவுகள் இணைக்கப்பட்டன. Overview tab-இல் CSV பதிவிறக்கவும்.")
-            st.download_button("புதிய முழு CSV பதிவிறக்கு", merged.to_csv(index=False).encode("utf-8-sig"),
-                               "rmk_ai_data_updated.csv", "text/csv", key="v9_pdf_download")
+    st.subheader('📄 PDF Smart Import — Kerala Official Result')
+    st.info('LOTIS தளத்தில் கணிதச் சரிபார்ப்பை நீ முடித்து PDF பதிவிறக்கம் செய்த பிறகு இங்கே Upload செய். PDF-இல் உள்ள 4 இலக்க prize numbers மட்டும் Preview-ல் காட்டப்படும்; உறுதி செய்த பிறகே CSV-யுடன் இணைக்கப்படும்.')
+    pdf = st.file_uploader('Kerala Lottery Result PDF', type=['pdf'], key='official_pdf_upload')
+    if pdf is not None:
+        c1,c2,c3=st.columns(3)
+        lot_name=c1.text_input('Lottery name', value='Sthree Sakthi')
+        draw_no=c2.text_input('Draw number', value='SS-552')
+        draw_date=c3.text_input('Draw date (DD/MM/YYYY)', value='')
+        if st.button('PDF எண்களைப் பிரித்தெடு', type='primary', key='pdf_extract'):
+            try:
+                from pypdf import PdfReader
+                reader=PdfReader(BytesIO(pdf.getvalue()))
+                full='\n'.join((p.extract_text() or '') for p in reader.pages)
+                if not draw_date:
+                    dm=re.search(r'\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b', full)
+                    if dm: draw_date=dm.group(1)
+                dt=pd.to_datetime(draw_date, dayfirst=True, errors='coerce')
+                if pd.isna(dt): raise ValueError('Draw date சரியாக உள்ளிடு (உதா: 29/12/2026).')
+                # Find prize sections and extract only 4-digit ticket-ending numbers.
+                matches=list(re.finditer(r'(?im)^\s*(4th|5th|6th|7th|8th|9th)\s+prize\b', full))
+                out=[]
+                for j,m in enumerate(matches):
+                    end=matches[j+1].start() if j+1<len(matches) else len(full)
+                    section=full[m.end():end]
+                    tier=m.group(1).title()
+                    # Strip monetary amounts and page/serial artefacts before number scan.
+                    section=re.sub(r'(?i)(?:Rs\.?|₹)\s*[\d,]+', ' ', section)
+                    section=re.sub(r'(?i)\b(?:prize|amount|consolation|serial|page)\b', ' ', section)
+                    nums=re.findall(r'(?<!\d)\d{4}(?!\d)', section)
+                    for n in nums:
+                        out.append({'draw_date':dt.strftime('%Y-%m-%d'),'lottery_name':lot_name.strip(),'draw_number':draw_no.strip().upper(),'prize_tier':f'{tier} Prize','number':n})
+                incoming=pd.DataFrame(out, columns=REQUIRED).drop_duplicates()
+                if incoming.empty: raise ValueError('PDF-ல் 4th–9th prize எண்கள் கண்டறியப்படவில்லை. PDF text format மாறியிருக்கலாம்.')
+                st.session_state['pdf_import_rows']=incoming
+                st.success(f'{len(incoming)} பதிவுகள் கண்டறியப்பட்டன. கீழே சரிபார்த்து இணை.')
+                st.dataframe(incoming,use_container_width=True,hide_index=True)
+            except Exception as e: st.error(f'PDF வாசிப்பு பிழை: {e}')
+    if 'pdf_import_rows' in st.session_state:
+        incoming=st.session_state['pdf_import_rows']
+        st.dataframe(incoming,use_container_width=True,hide_index=True)
+        if st.button('சரிபார்த்த எண்களை CSV-யுடன் இணை',key='pdf_merge'):
+            merged=pd.concat([data[REQUIRED],incoming[REQUIRED]],ignore_index=True).drop_duplicates(subset=REQUIRED)
+            st.session_state['merged_import_csv']=merged.to_csv(index=False).encode('utf-8-sig')
+            st.success(f'புதிய பதிவுகள்: {len(merged)-len(data)} | மொத்தம்: {len(merged)}. கீழே CSV பதிவிறக்கு.')
+        if 'merged_import_csv' in st.session_state:
+            st.download_button('புதிய முழு CSV பதிவிறக்கு',st.session_state['merged_import_csv'],'rmk_ai_data_template.csv','text/csv',key='pdf_download_csv')
 
 with tabs[8]:
-    st.subheader("📋 Ponkudam Text Import")
-    st.caption("Ponkudam app-இல் Copy Text செய்து இங்கே paste செய்யவும். 4th–9th prize ending numbers மட்டும் இறக்குமதி செய்யப்படும்.")
-    ponku_text = st.text_area("Ponkudam result text", height=260, key="v9_ponku_text")
-    if st.button("Ponkudam text ஆய்வு செய்", key="v9_parse_ponku"):
+    st.subheader('📥 Ponkudam Text Import')
+    st.write('Ponkudam செயலியில் Share → Text மூலம் கிடைக்கும் முழு முடிவையும் Paste செய்.')
+    pasted=st.text_area('Ponkudam Result Text',height=280,key='ponkudam_text')
+    if st.button('Ponkudam முடிவுகளைப் படி',type='primary',key='ponkudam_preview_v9'):
         try:
-            from ponkudam_import import parse_ponkudam_text
-            incoming = parse_ponkudam_text(ponku_text)
-            st.session_state["v9_ponku_preview"] = incoming
-            st.success(f"{len(incoming)} பதிவுகள் கண்டறியப்பட்டன.")
-        except Exception as e:
-            st.error(f"Text import பிழை: {e}")
-    if "v9_ponku_preview" in st.session_state:
-        incoming = st.session_state["v9_ponku_preview"]
-        st.dataframe(incoming, use_container_width=True, hide_index=True)
-        if st.button("Ponkudam எண்களை தரவுடன் இணை", type="primary", key="v9_commit_ponku"):
-            current = st.session_state.get("rmk_v9_data", data).copy()
-            merged = pd.concat([current[REQUIRED], incoming[REQUIRED]], ignore_index=True).drop_duplicates(subset=REQUIRED)
-            added = len(merged) - len(current[REQUIRED].drop_duplicates(subset=REQUIRED))
-            st.session_state["rmk_v9_data"] = merged
-            st.success(f"{added} புதிய பதிவுகள் இணைக்கப்பட்டன.")
-            st.download_button("புதிய முழு CSV பதிவிறக்கு", merged.to_csv(index=False).encode("utf-8-sig"),
-                               "rmk_ai_data_updated.csv", "text/csv", key="v9_ponku_download")
+            # Inline parser for 4th–9th prize headings.
+            hm=re.search(r'^\s*\*?\s*([A-Za-z][A-Za-z -]*?)\s*\(\s*([A-Z]{1,5}-\d+)\s*\)\s*Result',pasted,re.I|re.M)
+            dm=re.search(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b',pasted)
+            if not hm or not dm: raise ValueError('Lottery header / தேதி கிடைக்கவில்லை.')
+            dd,mm,yy=dm.groups(); d=f'{yy}-{int(mm):02d}-{int(dd):02d}'
+            hs=list(re.finditer(r'(?im)^\s*\*?\s*([4-9])\s*(?:st|nd|rd|th)\s*Prize\s*:?',pasted))
+            rows=[]
+            for j,h in enumerate(hs):
+                sec=pasted[h.end():hs[j+1].start() if j+1<len(hs) else len(pasted)]
+                am=re.search(r'Amount:\s*₹?\s*([\d,]+)\s*/-',sec,re.I)
+                if not am: continue
+                amount=int(am.group(1).replace(',',''))
+                sec=re.sub(r'Amount:\s*₹?\s*[\d,]+\s*/-',' ',sec,flags=re.I)
+                for n in re.findall(r'(?<!\d)\d{4}(?!\d)',sec):
+                    rows.append({'draw_date':d,'lottery_name':hm.group(1).strip().title(),'draw_number':hm.group(2).upper(),'prize_tier':f'{h.group(1)}th Prize (₹{amount:,})','number':n})
+            incoming=pd.DataFrame(rows,columns=REQUIRED).drop_duplicates()
+            if incoming.empty: raise ValueError('4th–9th prize எண்கள் கிடைக்கவில்லை.')
+            st.session_state['ponkudam_rows_v9']=incoming
+            st.success(f'{len(incoming)} பதிவுகள் கண்டறியப்பட்டன.')
+            st.dataframe(incoming,use_container_width=True,hide_index=True)
+        except Exception as e: st.error(f'படிக்க முடியவில்லை: {e}')
+    if 'ponkudam_rows_v9' in st.session_state:
+        incoming=st.session_state['ponkudam_rows_v9']
+        if st.button('Ponkudam பதிவுகளை இணைத்து CSV உருவாக்கு',key='ponkudam_merge_v9'):
+            merged=pd.concat([data[REQUIRED],incoming[REQUIRED]],ignore_index=True).drop_duplicates(subset=REQUIRED)
+            st.session_state['ponkudam_merged_csv_v9']=merged.to_csv(index=False).encode('utf-8-sig')
+            st.success(f'புதிய பதிவுகள்: {len(merged)-len(data)} | மொத்தம்: {len(merged)}')
+        if 'ponkudam_merged_csv_v9' in st.session_state:
+            st.download_button('முழு CSV பதிவிறக்கு',st.session_state['ponkudam_merged_csv_v9'],'rmk_ai_data_template.csv','text/csv',key='ponkudam_download_v9')
 
-st.sidebar.markdown("---")
-st.sidebar.caption("RMK AI V9 | PDF / Text assisted import | Historical research only")
+st.sidebar.markdown('---')
+st.sidebar.caption('RMK AI V9 | Historical research only — no lottery prediction guarantee')
