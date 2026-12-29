@@ -1,11 +1,11 @@
-# RMK AI V6.2
+# RMK AI V7.0
 
-Streamlit research dashboard for historical Kerala lottery result data.
+Streamlit app for descriptive analysis of historical Kerala lottery results and heuristic ranking of four-digit candidates.
 
 ## Files
 - `app.py` — Streamlit application
-- `rmk_ai_data_template.csv` — historical dataset currently available in the project
-- `requirements.txt` — Python dependencies
+- `rmk_ai_data_template.csv` — included historical dataset
+- `requirements.txt` — dependencies
 
 ## Run
 ```bash
@@ -13,7 +13,9 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## V6.2 addition: Combined Research Ranking
-Combines the experimental adjacent-pair B-Value ranking with the existing V6 signal ranking. Each method is converted to a percentile rank over all 10,000 four-digit candidates, then combined using user-selected weights. It also shows the overlap between each method’s Top-K list and exports the combined ranking.
+## CSV format
+Required columns: `draw_date, lottery_name, draw_number, prize_tier, number`.
+Keep four-digit numbers as text so leading zeroes are preserved.
 
-B-Value is an exploratory statistic defined for this project, not the RFXSignal formula, not a probability, and not a reliable lottery prediction. Lottery results are random; historical ranking does not establish a predictive edge. Use for research only, not as a basis for spending money.
+## Important
+Candidate scores are heuristic ranking scores based on historical frequency/pattern features. They are not probabilities, do not establish a predictive edge, and cannot reliably predict random lottery draws. Use for research only.
