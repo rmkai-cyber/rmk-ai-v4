@@ -341,4 +341,89 @@ with tabs[6]:
 
 with tabs[7]:
     st.subheader('📄 PDF Smart Import — Kerala Official Result')
-    st.info('LOTIS-ல் captcha முடித்து PDF பதிவிறக்கம் செய்த பிறகு இங்கே Upload செய். PDF தலைப்பிலிருந்து Lottery பெயர், Draw Number, தேதி தானாகப் பெறப்படும். Preview
+    st.info('LOTIS-ல் captcha முடித்து PDF பதிவிறக்கம் செய்த பிறகு இங்கே Upload செய். PDF தலைப்பிலிருந்து Lottery பெயர், Draw Number, தேதி தானாகப் பெறப்படும். Preview சரிபார்த்த பிறகே CSV-யுடன் இணைக்கப்படும்.')
+    pdf = st.file_uploader('Kerala Lottery Result PDF', type=['pdf'], key='official_pdf_upload')
+    if pdf is not None:
+        if st.button('PDF எண்களைப் பிரித்தெடு', type='primary', key='pdf_extract'):
+            try:
+                incoming, meta = parse_kerala_official_pdf(pdf.getvalue())
+                st.session_state['pdf_import_rows'] = incoming
+                st.session_state['pdf_import_meta'] = meta
+                st.session_state.pop('merged_import_csv', None)
+            except Exception as e:
+                st.error(f'PDF வாசிப்பு பிழை: {e}')
+
+    if 'pdf_import_rows' in st.session_state:
+        incoming = st.session_state['pdf_import_rows']
+        meta = st.session_state.get('pdf_import_meta', {})
+        st.success(
+            f"{meta.get('lottery_name', '')} | {meta.get('draw_number', '')} | "
+            f"{meta.get('draw_date', '')} | {len(incoming)} பதிவுகள்"
+        )
+        st.caption('பரிசுத் தொகை header-இல் இருந்து மட்டும் வாசிக்கப்படுகிறது; வெற்றி எண்களாக சேர்க்கப்படாது.')
+        if meta.get('tier_counts'):
+            st.dataframe(
+                pd.DataFrame(
+                    [{'Prize': k, 'Records': v} for k, v in meta['tier_counts'].items()]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        st.dataframe(incoming, use_container_width=True, hide_index=True)
+        confirm = st.checkbox(
+            'Lottery பெயர், Draw Number, தேதி மற்றும் எண்களைச் சரிபார்த்துவிட்டேன்.',
+            key='pdf_import_confirm'
+        )
+        if st.button('சரிபார்த்த எண்களை CSV-யுடன் இணை', key='pdf_merge', disabled=not confirm):
+            merged = pd.concat([data[REQUIRED], incoming[REQUIRED]], ignore_index=True)
+            merged = merged.drop_duplicates(subset=REQUIRED)
+            st.session_state['merged_import_csv'] = merged.to_csv(index=False).encode('utf-8-sig')
+            added = len(merged) - len(data)
+            st.success(f'புதிய பதிவுகள்: {added} | மொத்தம்: {len(merged)}. கீழே CSV பதிவிறக்கு.')
+        if 'merged_import_csv' in st.session_state:
+            st.download_button(
+                'புதிய முழு CSV பதிவிறக்கு',
+                st.session_state['merged_import_csv'],
+                'rmk_ai_data_template.csv',
+                'text/csv',
+                key='pdf_download_csv'
+            )
+
+with tabs[8]:
+    st.subheader('📥 Ponkudam Text Import')
+    st.write('Ponkudam செயலியில் Share → Text மூலம் கிடைக்கும் முழு முடிவையும் Paste செய்.')
+    pasted=st.text_area('Ponkudam Result Text',height=280,key='ponkudam_text')
+    if st.button('Ponkudam முடிவுகளைப் படி',type='primary',key='ponkudam_preview_v9'):
+        try:
+            # Inline parser for 4th–9th prize headings.
+            hm=re.search(r'^\s*\*?\s*([A-Za-z][A-Za-z -]*?)\s*\(\s*([A-Z]{1,5}-\d+)\s*\)\s*Result',pasted,re.I|re.M)
+            dm=re.search(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b',pasted)
+            if not hm or not dm: raise ValueError('Lottery header / தேதி கிடைக்கவில்லை.')
+            dd,mm,yy=dm.groups(); d=f'{yy}-{int(mm):02d}-{int(dd):02d}'
+            hs=list(re.finditer(r'(?im)^\s*\*?\s*([4-9])\s*(?:st|nd|rd|th)\s*Prize\s*:?',pasted))
+            rows=[]
+            for j,h in enumerate(hs):
+                sec=pasted[h.end():hs[j+1].start() if j+1<len(hs) else len(pasted)]
+                am=re.search(r'Amount:\s*₹?\s*([\d,]+)\s*/-',sec,re.I)
+                if not am: continue
+                amount=int(am.group(1).replace(',',''))
+                sec=re.sub(r'Amount:\s*₹?\s*[\d,]+\s*/-',' ',sec,flags=re.I)
+                for n in re.findall(r'(?<!\d)\d{4}(?!\d)',sec):
+                    rows.append({'draw_date':d,'lottery_name':hm.group(1).strip().title(),'draw_number':hm.group(2).upper(),'prize_tier':f'{h.group(1)}th Prize (₹{amount:,})','number':n})
+            incoming=pd.DataFrame(rows,columns=REQUIRED).drop_duplicates()
+            if incoming.empty: raise ValueError('4th–9th prize எண்கள் கிடைக்கவில்லை.')
+            st.session_state['ponkudam_rows_v9']=incoming
+            st.success(f'{len(incoming)} பதிவுகள் கண்டறியப்பட்டன.')
+            st.dataframe(incoming,use_container_width=True,hide_index=True)
+        except Exception as e: st.error(f'படிக்க முடியவில்லை: {e}')
+    if 'ponkudam_rows_v9' in st.session_state:
+        incoming=st.session_state['ponkudam_rows_v9']
+        if st.button('Ponkudam பதிவுகளை இணைத்து CSV உருவாக்கு',key='ponkudam_merge_v9'):
+            merged=pd.concat([data[REQUIRED],incoming[REQUIRED]],ignore_index=True).drop_duplicates(subset=REQUIRED)
+            st.session_state['ponkudam_merged_csv_v9']=merged.to_csv(index=False).encode('utf-8-sig')
+            st.success(f'புதிய பதிவுகள்: {len(merged)-len(data)} | மொத்தம்: {len(merged)}')
+        if 'ponkudam_merged_csv_v9' in st.session_state:
+            st.download_button('முழு CSV பதிவிறக்கு',st.session_state['ponkudam_merged_csv_v9'],'rmk_ai_data_template.csv','text/csv',key='ponkudam_download_v9')
+
+st.sidebar.markdown('---')
+st.sidebar.caption('RMK AI V9 | Historical research only — no lottery prediction guarantee')
