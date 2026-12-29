@@ -5,11 +5,11 @@ from collections import Counter
 from pathlib import Path
 from io import BytesIO
 
-st.set_page_config(page_title='RMK AI V7.0', page_icon='🎯', layout='wide')
+st.set_page_config(page_title='RMK AI V7.1', page_icon='🎯', layout='wide')
 ALL_NUMBERS = [f'{i:04d}' for i in range(10000)]
 REQUIRED = ['draw_date', 'lottery_name', 'draw_number', 'prize_tier', 'number']
 
-st.title('🎯 RMK AI V7.0 — Number Research & Guessing Lab')
+st.title('🎯 RMK AI V7.1 — Number Research & Guessing Lab')
 st.caption('Historical pattern analysis • Candidate ranking • Transparent walk-forward testing')
 st.warning('குறிப்பு: லாட்டரி முடிவுகள் சீரற்றவை. இந்த AI வரலாற்றுத் தரவின் அடிப்படையில் எண்களைத் தரவரிசைப்படுத்தும் ஆய்வுக் கருவி மட்டுமே; வெற்றி வாய்ப்பு அல்லது அடுத்த முடிவை உறுதி செய்யாது. பணம் செலவழிக்கும் முடிவுக்கு இதை நம்ப வேண்டாம்.')
 
@@ -172,8 +172,14 @@ with tabs[2]:
 with tabs[3]:
     st.subheader('🤖 RMK AI — 4 இலக்க எண் தரவரிசை')
     st.caption('AI score என்பது ஆறு வரலாற்று அம்சங்களின் கலவை; நிகழ்தகவு அல்ல.')
-    selected=st.selectbox('லாட்டரி தேர்வு',[x for x in lots if x!='அனைத்தும்'],key='ai_lot')
-    lg=[g for g in groups if g['lottery_name']==selected]
+    selected=st.selectbox('லாட்டரி தேர்வு',lots,key='ai_lot')
+    if selected=='அனைத்தும்':
+        # Combine every lottery's draw history in chronological order.
+        # Draws from different lotteries on the same date remain separate events.
+        lg=sorted(groups,key=lambda g:(g['draw_date'],g['lottery_name'],g['draw_number']))
+        st.caption('அனைத்தும் தேர்வு: 7 லாட்டரிகளின் வரலாற்று Draw-களையும் காலவரிசைப்படி ஒன்றாக ஆய்வு செய்கிறது.')
+    else:
+        lg=[g for g in groups if g['lottery_name']==selected]
     if len(lg)<3: st.warning('குறைந்தது 3 பழைய draws தேவை.')
     else:
         hist_n=st.slider('ஆய்வுக்குப் பயன்படுத்தும் முந்தைய draws',2,min(40,len(lg)-1),min(10,len(lg)-1),key='ai_hist')
@@ -230,4 +236,4 @@ with tabs[6]:
     st.write(f'Exact duplicate rows removed: {int(data.duplicated().sum())}')
 
 st.sidebar.markdown('---')
-st.sidebar.caption('RMK AI V7.0 | Historical research only — no lottery prediction guarantee')
+st.sidebar.caption('RMK AI V7.1 | Historical research only — no lottery prediction guarantee')
