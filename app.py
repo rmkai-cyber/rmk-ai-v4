@@ -6,12 +6,12 @@ from pathlib import Path
 from itertools import combinations
 from io import BytesIO
 
-st.set_page_config(page_title='RMK AI V6.0', page_icon='🎯', layout='wide')
+st.set_page_config(page_title='RMK AI V6.2', page_icon='🎯', layout='wide')
 DIGITS = '0123456789'
 ALL_NUMBERS = [f'{i:04d}' for i in range(10000)]
 REQUIRED = ['draw_date', 'lottery_name', 'draw_number', 'prize_tier', 'number']
 
-st.title('🎯 RMK AI V6.0 — Kerala Lottery Research & Signal Lab')
+st.title('🎯 RMK AI V6.2 — Kerala Lottery Research & Signal Lab')
 st.caption('Chronological data validation • Frequency & pattern research • Candidate ranking • Walk-forward evaluation')
 st.warning('பொறுப்பான பயன்பாடு: லாட்டரி முடிவுகள் சீரற்றவை. Signal Score என்பது வரலாற்றுத் தரவை அடிப்படையாகக் கொண்ட ranking score மட்டுமே; வெற்றி சதவீதமோ நிகழ்தகவு கணிப்போ அல்ல. பணம் செலவழிக்கும் முடிவுக்கு இதை நம்ப வேண்டாம்.')
 
@@ -131,6 +131,38 @@ def evaluate_walk_forward(groups, top_k=100, tests=8, history_window=20, weights
     return pd.DataFrame(out)
 
 
+
+def evaluate_b_ablation(groups, tests=3, history_window=4, top_k=100):
+    """Compare B-only and existing feature rankings on identical chronological holdouts."""
+    rows=[]
+    for lottery in sorted({g['lottery_name'] for g in groups}):
+        lg=[g for g in groups if g['lottery_name']==lottery]
+        start=max(history_window, len(lg)-tests)
+        for i in range(start, len(lg)):
+            hist=lg[max(0,i-history_window):i]
+            if len(hist)<2: continue
+            actual=set(lg[i]['numbers'])
+            # B-only ranking: higher experimental adjacent-pair log-lift first.
+            btab=b_value_table(hist)
+            bset=set(btab.head(top_k).Number)
+            # Existing composite ranking, unchanged.
+            ctab=rank_candidates(hist, top_n=top_k)
+            cset=set(ctab.Number)
+            # Pair-only baseline from the same historical feature counters.
+            nums,recent,pos,pos_r,pairs,pairs_r,triples,exact,last_seen=feature_counters(hist)
+            total=max(1,len(nums)); rtotal=max(1,len(recent))
+            pair_rows=[]
+            for n in ALL_NUMBERS:
+                score=sum((pairs[p][n[p:p+2]]/total + pairs_r[p][n[p:p+2]]/rtotal)/2 for p in range(3))/3
+                pair_rows.append((n,score))
+            pair_rows.sort(key=lambda x:(-x[1],x[0]))
+            pset={n for n,_ in pair_rows[:top_k]}
+            expected=top_k*len(actual)/10000
+            for method,selected in [('B-value only',bset),('Pair-frequency only',pset),('Composite V6',cset)]:
+                rows.append({'Lottery':lottery,'Draw':lg[i]['draw_number'],'Method':method,'Top-K':top_k,
+                             'Hits':len(selected & actual),'Random expected hits':expected})
+    return pd.DataFrame(rows)
+
 def summarize_digits(nums):
     c=Counter(''.join(nums))
     return pd.DataFrame({'Digit':list(DIGITS),'Count':[c[d] for d in DIGITS]})
@@ -195,7 +227,7 @@ c2.metric('தனித்த 4 இலக்க எண்கள்',f'{view.numb
 c3.metric('டிராக்கள்',f'{len(groups):,}')
 c4.metric('லாட்டரிகள்',f'{view.lottery_name.nunique():,}')
 
-tabs=st.tabs(['Overview','Frequency','Pattern Lab','B-Value Research','Signal Generator','Historical Ranking','Backtesting','Data Quality'])
+tabs=st.tabs(['Overview','Frequency','Pattern Lab','B-Value Research','Combined Ranking','Signal Generator','Historical Ranking','Backtesting','Data Quality'])
 
 with tabs[0]:
     st.subheader('தரவு முன்னோட்டம்')
@@ -267,6 +299,48 @@ with tabs[3]:
         st.info('இந்த lottery-க்கு குறைந்தது 2 draws தேவை.')
 
 with tabs[4]:
+    st.subheader('🔬 Combined B-Value + Signal Ranking')
+    st.write('B-Value ranking மற்றும் V6 Signal ranking ஆகியவற்றை ஒரே 10,000 எண்ணுக்கான பட்டியலில் இணைத்து ஒப்பிடுகிறது. ஒவ்வொரு முறையின் rank percentile-ஐ தனித்தனியாக normalize செய்து, தேர்ந்தெடுத்த weight அடிப்படையில் Combined Research Score கணக்கிடப்படுகிறது.')
+    st.warning('இது ஆராய்ச்சி ranking மட்டுமே. இரண்டு வரலாற்று அளவுகோல்கள் ஒன்றாக வந்தாலும் அடுத்த லாட்டரி முடிவை கணிக்கவோ வெற்றி வாய்ப்பை அதிகரிக்கவோ நிரூபிக்காது.')
+    fusion_lot=st.selectbox('Combined analysis lottery',[x for x in lottery_options if x!='அனைத்தும்'],key='fusion_lottery')
+    flg=[g for g in groups if g['lottery_name']==fusion_lot]
+    if len(flg)>=3:
+        fw=st.slider('Analysis history draws',2,min(40,len(flg)-1),min(6,len(flg)-1),key='fusion_window')
+        ftop=st.slider('Combined shortlist size',10,200,50,10,key='fusion_top')
+        bwgt=st.slider('B-Value weight (%)',0,100,50,5,key='fusion_bweight')
+        swgt=100-bwgt
+        st.caption(f'B-Value {bwgt}%  |  Signal ranking {swgt}%')
+        fhist=flg[-(fw+1):-1]
+        with st.spinner('B-Value மற்றும் Signal scores கணக்கிடப்படுகின்றன...'):
+            bfull=b_value_table(fhist)[['Number','B Value']].copy()
+            sfull=rank_candidates(fhist,top_n=10000)[['Number','Signal score']].copy()
+            fused=bfull.merge(sfull,on='Number',how='inner')
+            fused['B rank']=fused['B Value'].rank(method='min',ascending=False).astype(int)
+            fused['Signal rank']=fused['Signal score'].rank(method='min',ascending=False).astype(int)
+            fused['B percentile']=(100*(1-(fused['B rank']-1)/9999)).clip(0,100)
+            fused['Signal percentile']=(100*(1-(fused['Signal rank']-1)/9999)).clip(0,100)
+            fused['Combined research score']=(bwgt*fused['B percentile']+swgt*fused['Signal percentile'])/100
+            fused['Rank agreement']=abs(fused['B rank']-fused['Signal rank'])
+            fused=fused.sort_values(['Combined research score','Number'],ascending=[False,True]).reset_index(drop=True)
+            fused.insert(0,'Combined rank',np.arange(1,len(fused)+1))
+        st.caption(f'{fusion_lot} | பயன்படுத்திய முந்தைய draws: {len(fhist)} | முழு candidate universe: 10,000')
+        st.dataframe(fused.head(ftop),use_container_width=True,hide_index=True)
+        btop=set(bfull.nsmallest(ftop,'B Value',keep='all').Number.head(ftop))
+        stop=set(sfull.nlargest(ftop,'Signal score',keep='all').Number.head(ftop))
+        common=sorted(btop & stop)
+        a,b,c=st.columns(3)
+        a.metric('B Top பட்டியல்',len(btop)); b.metric('Signal Top பட்டியல்',len(stop)); c.metric('இரண்டிலும் பொதுவானவை',len(common))
+        if common:
+            st.markdown('**இரண்டு முறைகளிலும் இடம்பெறும் எண்கள்**')
+            st.write(', '.join(common))
+        else:
+            st.info('தற்போதைய Top பட்டியல்களில் பொதுவான எண் இல்லை.')
+        st.download_button('Combined ranking CSV பதிவிறக்கு',fused.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_2_combined_ranking.csv','text/csv')
+        st.download_button('Common candidates CSV பதிவிறக்கு',pd.DataFrame({'Number':common}).to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_2_common_candidates.csv','text/csv')
+    else:
+        st.info('Combined ranking உருவாக்க குறைந்தது 3 பழைய draws தேவை.')
+
+with tabs[5]:
     st.subheader('⚡ Smart Signal Generator')
     st.caption('ஒரே லாட்டரியின் முந்தைய draw-களை மட்டுமே கொண்டு ranking உருவாக்கப்படுகிறது. Signal score probability அல்ல.')
     selected_lot=st.selectbox('Signal உருவாக்க வேண்டிய லாட்டரி',[x for x in lottery_options if x!='அனைத்தும்'],key='signal_lottery')
@@ -290,10 +364,10 @@ with tabs[4]:
                     ranked.insert(1,'Signal label',[f'RMK-{i:02d}' for i in range(1,len(ranked)+1)])
                     st.success(f'{len(ranked)} candidates. {selected_lot} | பயன்படுத்திய பழைய draws: {len(hist)}')
                     st.dataframe(ranked[['Rank','Signal label','Number','Signal score','Pattern','Digit sum','Odd digits','Draws since seen','Position score','Pair score','Triplet score']],use_container_width=True,hide_index=True)
-                    st.download_button('V6 Signal CSV பதிவிறக்கு',ranked.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_signals.csv','text/csv')
+                    st.download_button('V6.2 Signal CSV பதிவிறக்கு',ranked.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_signals.csv','text/csv')
                     st.info('Score என்பது candidate ranking-க்கான அளவுகோல் மட்டுமே. 90 score = 90% வெற்றி வாய்ப்பு என்று பொருள் இல்லை.')
 
-with tabs[5]:
+with tabs[6]:
     st.subheader('Historical Ranking')
     selected_lot=st.selectbox('Ranking lottery',[x for x in lottery_options if x!='அனைத்தும்'],key='rank_lottery')
     lg=[g for g in groups if g['lottery_name']==selected_lot]
@@ -306,14 +380,14 @@ with tabs[5]:
         st.download_button('Historical ranking CSV',ranked.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_historical_ranking.csv','text/csv')
     else: st.warning('இந்த லாட்டரிக்கு போதுமான draws இல்லை.')
 
-with tabs[6]:
+with tabs[7]:
     st.subheader('Walk-forward Backtesting')
     st.write('ஒவ்வொரு லாட்டரியிலும் chronological முறையில், target draw-க்கு முந்தைய முடிவுகள் மட்டுமே பயன்படுத்தப்படுகின்றன. வேறு லாட்டரிகளின் முடிவுகள் கலக்கப்படாது.')
     min_per=min([sum(g['lottery_name']==lot for g in groups) for lot in {g['lottery_name'] for g in groups}])
     tests=st.slider('ஒவ்வொரு லாட்டரியிலும் கடைசி draws எத்தனை சோதிக்க?',1,5,3)
     window=st.slider('ஒவ்வொரு சோதனைக்கும் history window',2, min(40,max(2,min_per-1)), min(4,max(2,min_per-1)))
     k=st.slider('ஒவ்வொரு draw-க்கும் candidate எண்ணிக்கை (Top-K)',10,500,100,10)
-    if st.button('Run V6 Walk-forward Backtest',type='primary'):
+    if st.button('Run V6.2 Walk-forward Backtest',type='primary'):
         with st.spinner('ஒவ்வொரு lottery-யையும் தனித்தனியாகச் சோதிக்கிறது...'):
             result=evaluate_walk_forward(groups,k,tests,window)
         if result.empty: st.warning('இந்த அமைப்பில் சோதிக்க போதுமான பழைய draws இல்லை.')
@@ -327,7 +401,26 @@ with tabs[6]:
             if expected>0: st.metric('Hits / Random expected',f'{hits/expected:.2f}x')
             st.caption('சிறிய sample-இல் நல்ல அல்லது மோசமான முடிவு நிலையான predictive edge-ஐ நிரூபிக்காது. Random expected என்பது Top-K × அந்த draw-இன் unique winning numbers / 10,000 என்ற baseline.')
 
-with tabs[7]:
+    st.markdown('---')
+    st.subheader('B-Value தனிப்பட்ட Backtesting & Ablation')
+    st.caption('B-only, Pair-only, Composite V6 ஆகிய மூன்று முறைகளையும் ஒரே chronological holdout draws-ல் ஒப்பிடுகிறது. இது exploratory test; probability அல்லது எதிர்கால வெற்றிக்கான உத்தரவாதம் அல்ல.')
+    ab_tests=st.slider('Ablation: ஒவ்வொரு lottery-யிலும் கடைசி draws',1,5,3,key='ab_tests')
+    ab_window=st.slider('Ablation: history window',2,min(40,max(2,min_per-1)),min(4,max(2,min_per-1)),key='ab_window')
+    ab_k=st.slider('Ablation: Top-K',10,500,100,10,key='ab_k')
+    if st.button('Run B-Value comparison',type='secondary'):
+        with st.spinner('B-only, Pair-only, Composite V6 முறைகளை ஒரே holdout-ல் ஒப்பிடுகிறது...'):
+            ab=evaluate_b_ablation(groups,ab_tests,ab_window,ab_k)
+        if ab.empty:
+            st.warning('போதுமான historical draws இல்லை.')
+        else:
+            summary=ab.groupby('Method').agg(**{'Total hits':('Hits','sum'),'Random expected':('Random expected hits','sum'),'Test rows':('Draw','count')}).reset_index()
+            summary['Hits / random expected']=summary['Total hits']/summary['Random expected'].replace(0,np.nan)
+            st.dataframe(summary,use_container_width=True,hide_index=True)
+            st.dataframe(ab,use_container_width=True,hide_index=True)
+            st.download_button('B-Value comparison CSV பதிவிறக்கு',ab.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v6_b_value_backtest.csv','text/csv')
+            st.info('இந்த ஒப்பீடு B-value formula-வின் வரலாற்று ranking-ஐ மட்டும் சோதிக்கிறது. சிறிய sample-ல் வேறுபாடு சீரற்ற மாறுபாடாக இருக்கலாம்.')
+
+with tabs[8]:
     st.subheader('Data Quality & Integrity')
     st.write(f"தேதி வரம்பு: {data.draw_date.min():%d-%m-%Y} முதல் {data.draw_date.max():%d-%m-%Y}")
     st.write(f"மொத்த raw rows: {len(data):,} | unique draws: {data[['lottery_name','draw_number','draw_date']].drop_duplicates().shape[0]:,}")
@@ -340,4 +433,4 @@ with tabs[7]:
     st.info('CSV upload செய்யும்போது leading zeroes பாதுகாக்கப்படும்; தவறான தேதி அல்லது 4 இலக்கமல்லாத எண்கள் இருந்தால் import நிறுத்தப்படும்.')
 
 st.sidebar.markdown('---')
-st.sidebar.caption('RMK AI V6.0 | Research, Ranking & Validation — not a lottery prediction guarantee')
+st.sidebar.caption('RMK AI V6.1 | Research, Ranking & Validation — not a lottery prediction guarantee')
