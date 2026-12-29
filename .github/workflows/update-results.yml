@@ -2,7 +2,7 @@ name: Update Kerala Lottery Results
 
 on:
   schedule:
-    - cron: '0 16 * * *'
+    - cron: '30 12 * * *'
   workflow_dispatch:
 
 permissions:
