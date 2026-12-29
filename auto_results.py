@@ -71,10 +71,8 @@ def _candidate_url(node, page_url: str) -> str:
 
 
 def get_draws(session: requests.Session, max_draws: int = 100) -> list[dict]:
-    """
-    Read draw rows from the official Kerala LOTIS public results page.
-    Extract lottery name, draw number, date and result download URL.
-    """
+    """Read Kerala LOTIS public result rows."""
+
     response = session.get(
         OFFICIAL_RESULTS_URL,
         headers=HEADERS,
@@ -86,28 +84,24 @@ def get_draws(session: requests.Session, max_draws: int = 100) -> list[dict]:
     draws = []
     seen = set()
 
-    for row in soup.select("table tr"):
-        cells = row.find_all(["td", "th"], recursive=False)
+    for row in soup.find_all("tr"):
+        cells = row.find_all(["td", "th"])
 
         if len(cells) < 3:
             continue
 
         row_text = " ".join(
-            cell.get_text(" ", strip=True) for cell in cells
+            cell.get_text(" ", strip=True)
+            for cell in cells
         )
 
-        # Find draw number, for example SS-552 or BT-86
         draw_match = re.search(
             r"\b([A-Z]{1,3}-\d{1,4})\b",
             row_text,
             re.I
         )
 
-        # Find date in DD-MM-YYYY format
-        date_match = re.search(
-            r"\b(\d{2}-\d{2}-\d{4})\b",
-            row_text
-        )
+        date_match = DATE_RE.search(row_text)
 
         if not draw_match or not date_match:
             continue
@@ -115,24 +109,15 @@ def get_draws(session: requests.Session, max_draws: int = 100) -> list[dict]:
         draw_number = draw_match.group(1).upper()
         draw_date = date_match.group(1)
 
-        # Lottery name is the text before the date
-        date_position = row_text.find(draw_date)
-        lottery_part = row_text[:date_position].strip()
-
-        lottery_part = re.sub(
-            r"^\d+\s*",
-            "",
-            lottery_part
-        )
-
+        lottery_part = row_text.split(draw_number)[0]
+        lottery_part = re.sub(r"^\d+\s*", "", lottery_part)
         lottery_name = clean_lottery(lottery_part)
 
-        # Find official result/PDF link
         url = _candidate_url(row, response.url)
 
         if not url:
-            for element in row.find_all(True):
-                url = _candidate_url(element, response.url)
+            for link in row.find_all("a"):
+                url = _candidate_url(link, response.url)
                 if url:
                     break
 
@@ -157,18 +142,14 @@ def get_draws(session: requests.Session, max_draws: int = 100) -> list[dict]:
             break
 
     if not draws:
-        sample = " | ".join(
-            " ".join(row.stripped_strings)
-            for row in soup.select("table tr")[:5]
+        raise RuntimeError(
+            "No valid LOTIS draw rows or download links detected. "
+            "Official website structure may have changed."
         )
 
-        raise RuntimeError(
-            "LOTIS draw rows or result links could not be detected. "
-            f"Sample rows: {sample[:700]}"
-        )
+    print(f"Detected {len(draws)} official draw rows.")
 
     return draws
-
 def fetch_result_text(session: requests.Session, url: str) -> str:
     if not url:
         raise ValueError("Result download link was not found in the official draw row")
