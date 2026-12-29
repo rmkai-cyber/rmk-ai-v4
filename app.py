@@ -133,7 +133,11 @@ def parse_kerala_pdf(pdf_bytes, lottery_name, draw_number, draw_date):
         # Stop at next major heading/page boilerplate if a tier's block runs long.
         section = re.split(r"(?im)^\s*(?:CONSOLATION|1st PRIZE|2nd PRIZE|3rd PRIZE|AGENT|DIRECTOR)", section)[0]
         nums = re.findall(r"(?<!\d)\d{4}(?!\d)", section)
-        # Exclude obvious years and duplicates; retain leading zeroes.
+        # Kerala result PDFs print the prize amount near the number list.
+        # These amounts are not ticket-ending numbers.
+        prize_amount_tokens = {"5000", "2000", "1000"}
+        nums = [n for n in nums if n not in prize_amount_tokens]
+        # Exclude duplicates; retain leading zeroes.
         for n in dict.fromkeys(nums):
             rows.append({
                 "draw_date": pd.to_datetime(draw_date, dayfirst=True, errors="raise").strftime("%Y-%m-%d"),
