@@ -71,41 +71,103 @@ def _candidate_url(node, page_url: str) -> str:
 
 
 def get_draws(session: requests.Session, max_draws: int = 100) -> list[dict]:
-    response = session.get(OFFICIAL_RESULTS_URL, headers=HEADERS, timeout=(15, 45))
+    """
+    Read draw rows from the official Kerala LOTIS public results page.
+    Extract lottery name, draw number, date and result download URL.
+    """
+    response = session.get(
+        OFFICIAL_RESULTS_URL,
+        headers=HEADERS,
+        timeout=(15, 45)
+    )
     response.raise_for_status()
-    soup = BeautifulSoup(response.content, "html.parser")
-    draws: list[dict] = []
 
-    for row in soup.select("tr"):
-        text = " ".join(row.stripped_strings)
-        draw_match = DRAW_RE.search(text)
-        date_match = DATE_RE.search(text)
-        if not (draw_match and date_match):
+    soup = BeautifulSoup(response.content, "html.parser")
+    draws = []
+    seen = set()
+
+    for row in soup.select("table tr"):
+        cells = row.find_all(["td", "th"], recursive=False)
+
+        if len(cells) < 3:
             continue
-        # Text before the draw code contains the lottery name (and possibly row number).
-        prefix = text[:draw_match.start()]
-        prefix = re.sub(r"^\s*\d+\s*", "", prefix).strip(" -")
-        if not prefix:
+
+        row_text = " ".join(
+            cell.get_text(" ", strip=True) for cell in cells
+        )
+
+        # Find draw number, for example SS-552 or BT-86
+        draw_match = re.search(
+            r"\b([A-Z]{1,3}-\d{1,4})\b",
+            row_text,
+            re.I
+        )
+
+        # Find date in DD-MM-YYYY format
+        date_match = re.search(
+            r"\b(\d{2}-\d{2}-\d{4})\b",
+            row_text
+        )
+
+        if not draw_match or not date_match:
             continue
+
+        draw_number = draw_match.group(1).upper()
+        draw_date = date_match.group(1)
+
+        # Lottery name is the text before the date
+        date_position = row_text.find(draw_date)
+        lottery_part = row_text[:date_position].strip()
+
+        lottery_part = re.sub(
+            r"^\d+\s*",
+            "",
+            lottery_part
+        )
+
+        lottery_name = clean_lottery(lottery_part)
+
+        # Find official result/PDF link
         url = _candidate_url(row, response.url)
+
+        if not url:
+            for element in row.find_all(True):
+                url = _candidate_url(element, response.url)
+                if url:
+                    break
+
+        if not url:
+            continue
+
+        key = (lottery_name, draw_number, draw_date)
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+
         draws.append({
-            "lottery_name": clean_lottery(prefix),
-            "draw_number": draw_match.group(1).upper(),
-            "draw_date": date_match.group(1),
-            "url": url,
+            "lottery_name": lottery_name,
+            "draw_number": draw_number,
+            "draw_date": draw_date,
+            "url": url
         })
 
-    # De-duplicate portal rows while preserving newest-first order.
-    unique = {}
-    for item in draws:
-        unique[(item["lottery_name"], item["draw_number"], item["draw_date"])] = item
-    result = list(unique.values())[:max_draws]
-    if not result:
-        sample = " | ".join(" ".join(r.stripped_strings) for r in soup.select("tr")[:5])
-        raise RuntimeError("Could not identify any draw rows on official LOTIS page. "
-                           f"Page layout may have changed. Sample rows: {sample[:700]}")
-    return result
+        if len(draws) >= max_draws:
+            break
 
+    if not draws:
+        sample = " | ".join(
+            " ".join(row.stripped_strings)
+            for row in soup.select("table tr")[:5]
+        )
+
+        raise RuntimeError(
+            "LOTIS draw rows or result links could not be detected. "
+            f"Sample rows: {sample[:700]}"
+        )
+
+    return draws
 
 def fetch_result_text(session: requests.Session, url: str) -> str:
     if not url:
