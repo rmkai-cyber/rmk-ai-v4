@@ -1,0 +1,34 @@
+RMK AI — Supabase integration package (Phase 1)
+
+Included:
+- supabase_store.py: server-side, idempotent CSV -> Supabase upsert helper.
+- update-results.yml: workflow that runs the existing importer, then syncs the CSV snapshot to Supabase.
+- requirements.txt: includes supabase-py.
+
+IMPORTANT:
+1. This package does NOT yet change app.py. The current Streamlit app still reads its bundled CSV and its PDF/Ponkudam import buttons still create CSV downloads. Do not claim app-to-Supabase persistence is complete until app.py is updated and tested.
+2. The existing official-results scraper may still fail if LOTIS changes its page structure or blocks automated requests. This workflow does not bypass CAPTCHA.
+3. The helper upserts rows and never deletes Supabase rows. The unique index should already exist on:
+   (draw_date, lottery_name, draw_number, prize_tier, number)
+4. GitHub repository secrets must be named exactly:
+   SUPABASE_URL
+   SUPABASE_SERVICE_ROLE_KEY
+5. Never paste the service-role key into app.py, GitHub source files, chat, or screenshots.
+6. The existing Supabase table must be public.lottery_results with columns:
+   draw_date (date), lottery_name (text), draw_number (text),
+   prize_tier (text), number (text). id and created_at may remain as generated columns.
+
+Deployment steps:
+A. In GitHub, add supabase_store.py at repository root.
+B. Replace .github/workflows/update-results.yml with the included file.
+C. Replace requirements.txt with the included file.
+D. Commit all three changes.
+E. Run Actions -> Update Kerala Lottery Results -> Run workflow.
+F. Confirm the "Sync CSV snapshot to Supabase" step succeeds before considering Phase 1 complete.
+
+Do not re-import the 14,926 existing rows manually. The helper performs an upsert and does not delete existing rows. If the official-results fetch step fails, the Supabase sync step will not run; this is intentional so an unsuccessful scrape does not overwrite the database with incomplete data.
+
+Phase 2 still required:
+- Update app.py to load from Supabase when configured.
+- Save confirmed PDF and Ponkudam imports directly to Supabase.
+- Add a controlled CSV fallback if Supabase is unavailable.
