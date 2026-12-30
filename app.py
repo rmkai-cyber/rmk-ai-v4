@@ -52,141 +52,6 @@ def load_csv(raw_bytes):
     return df.drop_duplicates().sort_values(['lottery_name','draw_date','draw_number','prize_tier','number']).reset_index(drop=True)
 
 
-
-@st.cache_data(ttl=300, show_spinner=False)
-def load_supabase_data(project_url, api_key):
-    """Read all lottery rows from Supabase in pages; keep 4-digit numbers as text."""
-    from supabase import create_client
-
-    client = create_client(project_url, api_key)
-    records = []
-    page_size = 1000
-    start = 0
-    while True:
-        response = (
-            client.table('lottery_results')
-            .select(','.join(REQUIRED))
-            .order('draw_date')
-            .order('lottery_name')
-            .order('draw_number')
-            .range(start, start + page_size - 1)
-            .execute()
-        )
-        batch = response.data or []
-        records.extend(batch)
-        if len(batch) < page_size:
-            break
-        start += page_size
-
-    if not records:
-        raise ValueError('Supabase lottery_results அட்டவணையில் பதிவுகள் இல்லை.')
-
-    df = pd.DataFrame(records, columns=REQUIRED)
-    df['draw_date'] = pd.to_datetime(df['draw_date'], errors='coerce')
-    df['lottery_name'] = df['lottery_name'].astype(str).str.strip()
-    df['draw_number'] = df['draw_number'].astype(str).str.strip()
-    df['prize_tier'] = df['prize_tier'].astype(str).str.strip()
-    df['number'] = (
-        df['number'].astype(str).str.replace(r'\.0$', '', regex=True)
-        .str.strip().str.zfill(4)
-    )
-    valid = (
-        df['draw_date'].notna()
-        & df['lottery_name'].ne('')
-        & df['draw_number'].ne('')
-        & df['prize_tier'].ne('')
-        & df['number'].str.fullmatch(r'\d{4}')
-    )
-    df = df.loc[valid, REQUIRED].drop_duplicates(subset=REQUIRED)
-    if df.empty:
-        raise ValueError('Supabase-ல் சரியான 4 இலக்க பதிவுகள் கிடைக்கவில்லை.')
-    return df.sort_values(['lottery_name', 'draw_date', 'draw_number', 'prize_tier', 'number']).reset_index(drop=True)
-
-
-
-def parse_kerala_official_pdf(pdf_bytes):
-    """Extract only 4th-9th prize ticket-ending numbers from an official Kerala PDF."""
-    from pypdf import PdfReader
-
-    reader = PdfReader(BytesIO(pdf_bytes))
-    full = "\n".join(page.extract_text() or "" for page in reader.pages)
-    if not full.strip():
-        raise ValueError("PDF-ல் வாசிக்கக்கூடிய text இல்லை.")
-
-    # Read lottery title, draw code and date from the official heading.
-    meta = re.search(
-        r"(?is)([A-Z][A-Z ]+?)\s+LOTTERY\s+NO\.?\s*([A-Z]{1,5})-(\d+)"
-        r"(?:st|nd|rd|th)\s+DRAW\s+held\s+on:?-?\s*(\d{1,2}/\d{1,2}/\d{4})",
-        full,
-    )
-    if not meta:
-        raise ValueError("PDF தலைப்பில் Lottery பெயர் / Draw Number / தேதி கண்டறியப்படவில்லை.")
-
-    raw_name, prefix, draw_num, date_text = meta.groups()
-    lottery_name = re.sub(r"\s+", " ", raw_name).strip().title()
-    aliases = {
-    "Sakthi": "Sthree Sakthi",
-    "Sthree Sakthi": "Sthree Sakthi",
-    "Bhagyathara": "Bhagyathara",
-    "Karunya Plus": "Karunya Plus",
-    "Karunya": "Karunya",
-    "Samrudhi": "Samrudhi",
-    "Dhanalekshmi": "Dhanalekshmi",
-    "Suvarna Kerala": "Suvarna Kerala",
-    }
-    lottery_name = aliases.get(lottery_name, lottery_name)
-    draw_number = f"{prefix.upper()}-{draw_num}"
-    dt = pd.to_datetime(date_text, dayfirst=True, errors="coerce")
-    if pd.isna(dt):
-        raise ValueError("PDF-ல் உள்ள தேதி சரியாக இல்லை.")
-
-    # Header match includes the amount on the same line. Capture only text AFTER it.
-    header_re = re.compile(
-        r"(?im)^\s*(4th|5th|6th|7th|8th|9th)\s+prize\s*[-:]?\s*"
-        r"(?:Rs\.?\s*:?\s*[\d,]+\s*/?-?|₹\s*[\d,]+\s*/?-?)\s*(.*)$"
-    )
-    headers = list(header_re.finditer(full))
-    if not headers:
-        raise ValueError("PDF-ல் 4th முதல் 9th Prize பிரிவுகள் கண்டறியப்படவில்லை.")
-
-    rows = []
-    seen_tiers = set()
-    for idx, match in enumerate(headers):
-        tier = match.group(1).title()
-        if tier in seen_tiers:
-            continue
-        seen_tiers.add(tier)
-        section_end = headers[idx + 1].start() if idx + 1 < len(headers) else len(full)
-        body = (match.group(2) or "") + "\n" + full[match.end():section_end]
-        body = re.split(
-            r"(?i)The prize winners are advised|Next\s+[A-Z][A-Z ]*\s+Draw will be held",
-            body, maxsplit=1
-        )[0]
-        body = re.sub(r"(?im)^\s*Page\s+\d+.*$", " ", body)
-        body = re.sub(r"(?m)^\s*\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}:\d{2}.*$", " ", body)
-        for number in re.findall(r"(?<!\d)\d{4}(?!\d)", body):
-            rows.append({
-                "draw_date": dt.strftime("%Y-%m-%d"),
-                "lottery_name": lottery_name,
-                "draw_number": draw_number,
-                "prize_tier": f"{tier} Prize",
-                "number": number,
-            })
-
-    incoming = pd.DataFrame(rows, columns=REQUIRED).drop_duplicates()
-    if incoming.empty:
-        raise ValueError("4th–9th Prize எண்கள் கிடைக்கவில்லை.")
-    counts = incoming.groupby("prize_tier").size().to_dict()
-    return incoming.reset_index(drop=True), {
-        "lottery_name": lottery_name,
-        "draw_number": draw_number,
-        "draw_date": dt.strftime("%d/%m/%Y"),
-        "pages": len(reader.pages),
-        "records": len(incoming),
-        "tier_counts": counts,
-    }
-
-
 def build_groups(df):
     out=[]
     for (lot, draw, date), g in df.groupby(['lottery_name','draw_number','draw_date'], sort=False):
@@ -204,18 +69,22 @@ def minmax(a):
     return (a-lo)/(hi-lo) if hi>lo else np.zeros_like(a)
 
 
+@st.cache_data(show_spinner=False)
 def rank_candidates(history, top_n=100, weights=(.28,.25,.17,.15,.10,.05)):
-    """Transparent heuristic ranking; weights: position, pair, triplet, recent, exact, pattern."""
-    if not history: raise ValueError('முந்தைய draw தரவு இல்லை.')
-    nums=[n for d in history for n in d['numbers']]
+    """Fast transparent heuristic ranking; scores are not probabilities."""
+    if not history:
+        raise ValueError('முந்தைய draw தரவு இல்லை.')
+    nums=[str(n).zfill(4) for d in history for n in d['numbers']]
     recent_draws=history[-min(5,len(history)):]
-    recent=[n for d in recent_draws for n in d['numbers']]
+    recent=[str(n).zfill(4) for d in recent_draws for n in d['numbers']]
     pos=[Counter(n[p] for n in nums) for p in range(4)]
     posr=[Counter(n[p] for n in recent) for p in range(4)]
     pairs=[Counter(n[p:p+2] for n in nums) for p in range(3)]
     pairsr=[Counter(n[p:p+2] for n in recent) for p in range(3)]
     triples=[Counter(n[p:p+3] for n in nums) for p in range(2)]
-    exact=Counter(nums); recent_exact=Counter(recent)
+    exact=Counter(nums)
+    recent_exact=Counter(recent)
+    recent_pair0=Counter(n[:2] for n in recent)
     shape=Counter(pattern_name(n) for n in nums)
     total=max(1,len(nums)); rtotal=max(1,len(recent)); sh_total=max(1,sum(shape.values()))
     rows=[]
@@ -223,7 +92,7 @@ def rank_candidates(history, top_n=100, weights=(.28,.25,.17,.15,.10,.05)):
         position=np.mean([(pos[p][n[p]]/total + posr[p][n[p]]/rtotal)/2 for p in range(4)])
         pair=np.mean([(pairs[p][n[p:p+2]]/total + pairsr[p][n[p:p+2]]/rtotal)/2 for p in range(3)])
         triplet=np.mean([triples[p][n[p:p+3]]/total for p in range(2)])
-        recent_score=sum(recent_exact[n] * 2 + sum(1 for x in recent if x[p:p+2]==n[p:p+2]) for p in range(1))/max(1,rtotal*3)
+        recent_score=(2*recent_exact[n] + recent_pair0[n])/max(1,rtotal*3)
         exact_score=(exact[n]+0.5*recent_exact[n])/total
         shape_score=shape[pattern_name(n)]/sh_total
         rows.append((n,position,pair,triplet,recent_score,exact_score,shape_score))
@@ -231,14 +100,18 @@ def rank_candidates(history, top_n=100, weights=(.28,.25,.17,.15,.10,.05)):
     components=['Position score','Pair score','Triplet score','Recent pattern score','Exact history score','Shape score']
     normalized=[]
     for c in components:
-        f[c+' (norm)']=minmax(f[c].values); normalized.append(f[c+' (norm)'].values)
-    w=np.asarray(weights,dtype=float); w=w/w.sum()
+        f[c+' (norm)']=minmax(f[c].values)
+        normalized.append(f[c+' (norm)'].values)
+    w=np.asarray(weights,dtype=float)
+    if w.sum() <= 0:
+        raise ValueError('குறைந்தது ஒரு AI weight 0-ஐ விட அதிகமாக இருக்க வேண்டும்.')
+    w=w/w.sum()
     f['AI score']=sum(wi*arr for wi,arr in zip(w,normalized))*100
     f['Pattern']=f.Number.map(pattern_name)
     f['Digit sum']=f.Number.map(lambda x:sum(map(int,x)))
     f['Odd digits']=f.Number.map(lambda x:sum(int(c)%2 for c in x))
     f['Even digits']=4-f['Odd digits']
-    f=f.sort_values(['AI score','Number'],ascending=[False,True]).head(top_n).reset_index(drop=True)
+    f=f.sort_values(['AI score','Number'],ascending=[False,True]).head(int(top_n)).reset_index(drop=True)
     f.insert(0,'Rank',np.arange(1,len(f)+1))
     return f
 
@@ -257,42 +130,18 @@ def backtest(groups, tests=3, window=10, top_k=100):
             rows.append({'Lottery':lot,'Draw':lg[i]['draw_number'],'Date':lg[i]['draw_date'].strftime('%d-%m-%Y'),'History draws':len(hist),'Top-K':top_k,'Actual unique numbers':len(actual),'Exact hits':len(selected&actual),'Hit numbers':', '.join(sorted(selected&actual)),'Random expected hits':exp})
     return pd.DataFrame(rows)
 
-# Load data: uploaded CSV override > Supabase > bundled CSV fallback
+# Load data
 st.sidebar.header('தரவு')
-up = st.sidebar.file_uploader('முடிவுகள் CSV பதிவேற்று (தற்காலிக override)', type=['csv'])
-default = Path(__file__).with_name('rmk_ai_data_template.csv')
+up=st.sidebar.file_uploader('முடிவுகள் CSV பதிவேற்று',type=['csv'])
+default=Path(__file__).with_name('rmk_ai_data_template.csv')
 try:
-    supabase_url = st.secrets.get('SUPABASE_URL', '')
-    supabase_key = st.secrets.get('SUPABASE_KEY', '')
-except Exception:
-    supabase_url, supabase_key = '', ''
-source_label = ''
-if st.sidebar.button('Supabase தரவைப் புதுப்பி'):
-    load_supabase_data.clear()
-    st.rerun()
-try:
-    if up is not None:
-        data = load_csv(up.getvalue())
-        source_label = 'Uploaded CSV'
-    elif supabase_url and supabase_key:
-        with st.spinner('Supabase-ல் இருந்து அனைத்து லாட்டரி பதிவுகளையும் ஏற்றுகிறது...'):
-            data = load_supabase_data(supabase_url, supabase_key)
-        source_label = 'Supabase (live)'
-    elif default.exists():
-        data = load_csv(default.read_bytes())
-        source_label = 'Bundled CSV fallback — Supabase secrets இல்லை'
-    else:
-        data = pd.DataFrame(columns=REQUIRED)
+    if up is not None: data=load_csv(up.getvalue())
+    elif default.exists(): data=load_csv(default.read_bytes())
+    else: data=pd.DataFrame(columns=REQUIRED)
 except Exception as e:
-    st.error(f'Supabase / தரவு ஏற்றும் பிழை: {e}')
-    st.info('SUPABASE_URL மற்றும் SUPABASE_KEY Secrets சரியாக உள்ளனவா, மேலும் lottery_results அட்டவணைக்கு SELECT அனுமதி உள்ளதா எனச் சரிபார்க்கவும்.')
-    st.stop()
+    st.error(f'CSV பிழை: {e}'); st.stop()
 if data.empty:
-    st.info('Supabase-ல் lottery_results பதிவுகள் சேர்க்கவும் அல்லது CSV பதிவேற்றவும்.')
-    st.stop()
-st.sidebar.success(f'தரவு மூலம்: {source_label} | {len(data):,} பதிவுகள்')
-if source_label.startswith('Bundled CSV'):
-    st.sidebar.warning('இப்போது பழைய CSV பயன்படுத்தப்படுகிறது; Supabase இணைப்பு அமைக்கப்படவில்லை.')
+    st.info('CSV பதிவேற்றவும். Columns: draw_date, lottery_name, draw_number, prize_tier, number'); st.stop()
 bad_lines = getattr(data, 'attrs', {}).get('bad_lines', [])
 if bad_lines:
     st.warning(f'CSV-ல் {len(bad_lines)} தவறான வரிகள் புறக்கணிக்கப்பட்டன. முதல் 20 வரி எண்கள்: {bad_lines[:20]}')
@@ -383,3 +232,82 @@ with tabs[4]:
     if len(lg)>=2:
         n=st.slider('பழைய draws எண்ணிக்கை',1,min(40,len(lg)-1),min(10,len(lg)-1),key='hist_n')
         top=st.slider('Top candidates',10,100,30,5,key='hist_top')
+        hist=lg[:-1][-n:]
+        try:
+            with st.spinner('10,000 எண்களையும் வேகமாக ஆய்வு செய்கிறது...'):
+                result=rank_candidates(hist,top)
+            st.success(f'{selected} | பயன்படுத்திய பழைய draws: {len(hist)} | தரவரிசை: {len(result)} எண்கள்')
+            st.dataframe(result,use_container_width=True,hide_index=True)
+            st.download_button('Historical ranking CSV',result.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v9_historical.csv','text/csv')
+        except Exception as e:
+            st.error(f'Historical Ranking பிழை: {e}')
+    else: st.info('போதுமான draws இல்லை.')
+with tabs[5]:
+    st.subheader('Chronological Walk-forward Backtesting')
+    st.write('ஒவ்வொரு சோதனை draw-க்கும் அதற்கு முந்தைய அதே லாட்டரியின் முடிவுகள் மட்டுமே பயன்படுத்தப்படும்.')
+    min_count=min(sum(g['lottery_name']==x for g in groups) for x in {g['lottery_name'] for g in groups})
+    tests=st.slider('ஒவ்வொரு லாட்டரியிலும் கடைசி எத்தனை draws?',1,min(5,max(1,min_count-2)),min(3,max(1,min_count-2)))
+    window=st.slider('History window',2,min(40,max(2,min_count-1)),min(10,max(2,min_count-1)))
+    k=st.slider('ஒவ்வொரு draw-க்கும் Top-K candidates',10,500,100,10)
+    if st.button('Run V7 Backtest',type='primary'):
+        with st.spinner('பழைய முடிவுகளை காலவரிசைப்படி சோதிக்கிறது...'): result=backtest(groups,tests,window,k)
+        if result.empty: st.warning('சோதிக்க போதுமான தரவு இல்லை.')
+        else:
+            hits=int(result['Exact hits'].sum()); expected=float(result['Random expected hits'].sum()); anyhit=int((result['Exact hits']>0).sum())
+            a,b,c,d=st.columns(4); a.metric('மொத்த exact hits',hits); b.metric('Hit உள்ள draws',f'{anyhit}/{len(result)}'); c.metric('Random baseline',f'{expected:.2f}'); d.metric('Test draws',len(result))
+            st.dataframe(result,use_container_width=True,hide_index=True)
+            if expected>0: st.metric('AI hits / Random baseline',f'{hits/expected:.2f}x')
+            st.download_button('V7 Backtest CSV',result.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v7_backtest.csv','text/csv')
+            st.caption('சிறிய sample-ல் கிடைக்கும் வேறுபாடு predictive edge-ஐ நிரூபிக்காது. Random baseline = Top-K × அந்த draw-இன் unique winning numbers / 10,000.')
+with tabs[6]:
+    st.subheader('Data Quality')
+    st.write(f"Date range: {data.draw_date.min():%d-%m-%Y} — {data.draw_date.max():%d-%m-%Y}")
+    st.write(f"Raw rows: {len(data):,} | Unique draws: {data[['lottery_name','draw_number','draw_date']].drop_duplicates().shape[0]:,}")
+    st.dataframe(data.groupby('lottery_name').agg(Records=('number','size'),Unique_numbers=('number','nunique'),Draws=('draw_number','nunique'),First_date=('draw_date','min'),Last_date=('draw_date','max')).reset_index(),use_container_width=True,hide_index=True)
+    st.write('4-digit validation: PASS' if data.number.str.fullmatch(r'\d{4}').all() else '4-digit validation: FAIL')
+    st.write(f'Exact duplicate rows removed: {int(data.duplicated().sum())}')
+
+
+with tabs[7]:
+    st.subheader('📄 PDF Smart Import — Kerala Official Result')
+    st.info('LOTIS தளத்தில் கணிதச் சரிபார்ப்பை நீ முடித்து PDF பதிவிறக்கம் செய்த பிறகு இங்கே Upload செய். PDF-இல் உள்ள 4 இலக்க prize numbers மட்டும் Preview-ல் காட்டப்படும்; உறுதி செய்த பிறகே CSV-யுடன் இணைக்கப்படும்.')
+    pdf = st.file_uploader('Kerala Lottery Result PDF', type=['pdf'], key='official_pdf_upload')
+    if pdf is not None:
+        c1,c2,c3=st.columns(3)
+        lot_name=c1.text_input('Lottery name', value='Sthree Sakthi')
+        draw_no=c2.text_input('Draw number', value='SS-552')
+        draw_date=c3.text_input('Draw date (DD/MM/YYYY)', value='')
+        if st.button('PDF எண்களைப் பிரித்தெடு', type='primary', key='pdf_extract'):
+            try:
+                from pypdf import PdfReader
+                reader=PdfReader(BytesIO(pdf.getvalue()))
+                full='\n'.join((p.extract_text() or '') for p in reader.pages)
+                if not draw_date:
+                    dm=re.search(r'\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b', full)
+                    if dm: draw_date=dm.group(1)
+                dt=pd.to_datetime(draw_date, dayfirst=True, errors='coerce')
+                if pd.isna(dt): raise ValueError('Draw date சரியாக உள்ளிடு (உதா: 29/12/2026).')
+                # Find prize sections and extract only 4-digit ticket-ending numbers.
+                matches=list(re.finditer(r'(?im)^\s*(4th|5th|6th|7th|8th|9th)\s+prize\b', full))
+                out=[]
+                for j,m in enumerate(matches):
+                    end=matches[j+1].start() if j+1<len(matches) else len(full)
+                    section=full[m.end():end]
+                    tier=m.group(1).title()
+                    # Strip monetary amounts and page/serial artefacts before number scan.
+                    section=re.sub(r'(?i)(?:Rs\.?|₹)\s*[\d,]+', ' ', section)
+                    section=re.sub(r'(?i)\b(?:prize|amount|consolation|serial|page)\b', ' ', section)
+                    nums=re.findall(r'(?<!\d)\d{4}(?!\d)', section)
+                    for n in nums:
+                        out.append({'draw_date':dt.strftime('%Y-%m-%d'),'lottery_name':lot_name.strip(),'draw_number':draw_no.strip().upper(),'prize_tier':f'{tier} Prize','number':n})
+                incoming=pd.DataFrame(out, columns=REQUIRED).drop_duplicates()
+                if incoming.empty: raise ValueError('PDF-ல் 4th–9th prize எண்கள் கண்டறியப்படவில்லை. PDF text format மாறியிருக்கலாம்.')
+                st.session_state['pdf_import_rows']=incoming
+                st.success(f'{len(incoming)} பதிவுகள் கண்டறியப்பட்டன. கீழே சரிபார்த்து இணை.')
+                st.dataframe(incoming,use_container_width=True,hide_index=True)
+            except Exception as e: st.error(f'PDF வாசிப்பு பிழை: {e}')
+    if 'pdf_import_rows' in st.session_state:
+        incoming=st.session_state['pdf_import_rows']
+        st.dataframe(incoming,use_container_width=True,hide_index=True)
+        if st.button('சரிபார்த்த எண்களை CSV-யுடன் இணை',key='pdf_merge'):
+            merged=pd.concat([data[REQUIRED],incoming[REQUIRED]],igno
