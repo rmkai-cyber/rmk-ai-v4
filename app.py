@@ -316,20 +316,36 @@ with tabs[4]:
 with tabs[5]:
     st.subheader('Chronological Walk-forward Backtesting')
     st.write('ஒவ்வொரு சோதனை draw-க்கும் அதற்கு முந்தைய அதே லாட்டரியின் முடிவுகள் மட்டுமே பயன்படுத்தப்படும்.')
-    min_count=min(sum(g['lottery_name']==x for g in groups) for x in {g['lottery_name'] for g in groups})
-    tests=st.slider('ஒவ்வொரு லாட்டரியிலும் கடைசி எத்தனை draws?',1,min(5,max(1,min_count-2)),min(3,max(1,min_count-2)))
-    window=st.slider('History window',2,min(40,max(2,min_count-1)),min(10,max(2,min_count-1)))
-    k=st.slider('ஒவ்வொரு draw-க்கும் Top-K candidates',10,500,100,10)
-    if st.button('Run V7 Backtest',type='primary'):
-        with st.spinner('பழைய முடிவுகளை காலவரிசைப்படி சோதிக்கிறது...'): result=backtest(groups,tests,window,k)
-        if result.empty: st.warning('சோதிக்க போதுமான தரவு இல்லை.')
-        else:
-            hits=int(result['Exact hits'].sum()); expected=float(result['Random expected hits'].sum()); anyhit=int((result['Exact hits']>0).sum())
-            a,b,c,d=st.columns(4); a.metric('மொத்த exact hits',hits); b.metric('Hit உள்ள draws',f'{anyhit}/{len(result)}'); c.metric('Random baseline',f'{expected:.2f}'); d.metric('Test draws',len(result))
-            st.dataframe(result,use_container_width=True,hide_index=True)
-            if expected>0: st.metric('AI hits / Random baseline',f'{hits/expected:.2f}x')
-            st.download_button('V7 Backtest CSV',result.to_csv(index=False).encode('utf-8-sig'),'rmk_ai_v7_backtest.csv','text/csv')
-            st.caption('சிறிய sample-ல் கிடைக்கும் வேறுபாடு predictive edge-ஐ நிரூபிக்காது. Random baseline = Top-K × அந்த draw-இன் unique winning numbers / 10,000.')
+    lottery_names = sorted({g['lottery_name'] for g in groups})
+    draw_counts = {name: sum(g['lottery_name'] == name for g in groups) for name in lottery_names}
+    min_count = min(draw_counts.values()) if draw_counts else 0
+    if min_count < 3:
+        st.info('Backtesting செய்ய ஒவ்வொரு லாட்டரிக்கும் குறைந்தது 3 draws தேவை. சில லாட்டரிகளுக்கு போதுமான draws இல்லை. மற்ற RMK AI பகுதிகளைத் தொடர்ந்து பயன்படுத்தலாம்.')
+    else:
+        max_tests = min(5, min_count - 2)
+        max_window = max(2, min(40, min_count - 1))
+        tests = st.slider('ஒவ்வொரு லாட்டரியிலும் கடைசி எத்தனை draws?', 1, max_tests, min(3, max_tests))
+        window = st.slider('History window', 2, max_window, min(10, max_window))
+        k = st.slider('ஒவ்வொரு draw-க்கும் Top-K candidates', 10, 500, 100, 10)
+        if st.button('Run V7 Backtest', type='primary'):
+            with st.spinner('பழைய முடிவுகளை காலவரிசைப்படி சோதிக்கிறது...'):
+                result = backtest(groups, tests, window, k)
+            if result.empty:
+                st.warning('சோதிக்க போதுமான தரவு இல்லை.')
+            else:
+                hits = int(result['Exact hits'].sum())
+                expected = float(result['Random expected hits'].sum())
+                anyhit = int((result['Exact hits'] > 0).sum())
+                a, b, c, d = st.columns(4)
+                a.metric('மொத்த exact hits', hits)
+                b.metric('Hit உள்ள draws', f'{anyhit}/{len(result)}')
+                c.metric('Random baseline', f'{expected:.2f}')
+                d.metric('Test draws', len(result))
+                st.dataframe(result, use_container_width=True, hide_index=True)
+                if expected > 0:
+                    st.metric('AI hits / Random baseline', f'{hits/expected:.2f}x')
+                st.download_button('V7 Backtest CSV', result.to_csv(index=False).encode('utf-8-sig'), 'rmk_ai_v7_backtest.csv', 'text/csv')
+                st.caption('சிறிய sample-ல் கிடைக்கும் வேறுபாடு predictive edge-ஐ நிரூபிக்காது. Random baseline = Top-K × அந்த draw-இன் unique winning numbers / 10,000.')
 with tabs[6]:
     st.subheader('Data Quality')
     st.write(f"Date range: {data.draw_date.min():%d-%m-%Y} — {data.draw_date.max():%d-%m-%Y}")
