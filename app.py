@@ -134,7 +134,6 @@ def parse_kerala_official_pdf(pdf_bytes):
     "Dhanalekshmi": "Dhanalekshmi",
     "Suvarna Kerala": "Suvarna Kerala",
     }
-    }
     lottery_name = aliases.get(lottery_name, lottery_name)
     draw_number = f"{prefix.upper()}-{draw_num}"
     dt = pd.to_datetime(date_text, dayfirst=True, errors="coerce")
