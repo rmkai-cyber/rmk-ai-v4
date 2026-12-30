@@ -33,7 +33,7 @@ def normalize_frame(frame: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"CSV missing required columns: {', '.join(missing)}")
     out = frame[COLS].copy().fillna("")
-    out["draw_date"] = pd.to_datetime(out["draw_date"], errors="raise").dt.strftime("%Y-%m-%d")
+    out["draw_date"] = out["draw_date"].map(lambda x: pd.to_datetime(x, errors="raise").strftime("%Y-%m-%d"))
     for c in ["lottery_name", "draw_number", "prize_tier"]:
         out[c] = out[c].astype(str).str.strip()
     out["number"] = (
