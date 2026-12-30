@@ -382,4 +382,4 @@ with tabs[4]:
     lg=[g for g in groups if g['lottery_name']==selected]
     if len(lg)>=2:
         n=st.slider('பழைய draws எண்ணிக்கை',1,min(40,len(lg)-1),min(10,len(lg)-1),key='hist_n')
-        top=st.slider('Top candidates',10,100,30,5
+        top=st.slider('Top candidates',10,100,30,5,key='hist_top')
