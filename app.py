@@ -310,4 +310,7 @@ with tabs[7]:
         incoming=st.session_state['pdf_import_rows']
         st.dataframe(incoming,use_container_width=True,hide_index=True)
         if st.button('சரிபார்த்த எண்களை CSV-யுடன் இணை',key='pdf_merge'):
-            merged=pd.concat([data[REQUIRED],incoming[REQUIRED]],igno
+                        merged = pd.concat(
+                [data[REQUIRED], incoming[REQUIRED]],
+                ignore_index=True
+            ).drop_duplicates(subset=REQUIRED)
