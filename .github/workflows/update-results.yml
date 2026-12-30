@@ -1,3 +1,4 @@
+
 name: Update Kerala Lottery Results
 
 on:
@@ -11,7 +12,6 @@ permissions:
 jobs:
   update-results:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,9 +25,16 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Fetch official results
+        continue-on-error: true
         run: python auto_results.py rmk_ai_data_template.csv
 
-      - name: Save updated database
+      - name: Sync CSV to Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python supabase_store.py rmk_ai_data_template.csv
+
+      - name: Save updated CSV to GitHub
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -36,5 +43,5 @@ jobs:
             git commit -m "Auto-update Kerala lottery results"
             git push
           else
-            echo "No new results found."
+            echo "No new CSV rows found."
           fi
