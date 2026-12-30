@@ -125,14 +125,15 @@ def parse_kerala_official_pdf(pdf_bytes):
     raw_name, prefix, draw_num, date_text = meta.groups()
     lottery_name = re.sub(r"\s+", " ", raw_name).strip().title()
     aliases = {
-        "Sthree Sakthi": "Sthree Sakthi",
-        "Bhagyathara": "Bhagyathara",
-        "Karunya Plus": "Karunya Plus",
-        "Karunya": "Karunya",
-        "Akshaya": "Akshaya",
-        "Win Win": "Win-Win",
-        "Fifty Fifty": "Fifty Fifty",
-        "Nirmal": "Nirmal",
+    "Sakthi": "Sthree Sakthi",
+    "Sthree Sakthi": "Sthree Sakthi",
+    "Bhagyathara": "Bhagyathara",
+    "Karunya Plus": "Karunya Plus",
+    "Karunya": "Karunya",
+    "Samrudhi": "Samrudhi",
+    "Dhanalekshmi": "Dhanalekshmi",
+    "Suvarna Kerala": "Suvarna Kerala",
+    }
     }
     lottery_name = aliases.get(lottery_name, lottery_name)
     draw_number = f"{prefix.upper()}-{draw_num}"
